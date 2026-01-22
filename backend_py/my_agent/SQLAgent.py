@@ -14,9 +14,18 @@ class SQLAgent:
         schema = self.db_manager.get_schema(state['uuid'])
 
         prompt = ChatPromptTemplate.from_messages([
-            ("system", '''You are a data analyst that can help summarize SQL tables and parse user questions about a database. 
-Given the question and database schema, identify the relevant tables and columns. 
-If the question is not relevant to the database or if there is not enough information to answer the question, set is_relevant to false.
+            ("system", '''You are a traffic data analyst specialized in analyzing sensor data from traffic monitoring systems.
+The database contains traffic sensor data stored in MinIO with Iceberg format, organized in a star schema architecture.
+
+Context:
+- Data source: Traffic sensor data (vehicle counts, speeds, occupancy, flow rates, etc.)
+- Storage: MinIO object storage
+- Format: Apache Iceberg tables
+- Architecture: Star schema (fact tables with measurements, dimension tables with metadata)
+- Query engine: Trino SQL
+
+Your task is to parse user questions and identify relevant tables and columns from the traffic sensor database.
+If the question is not relevant to traffic sensor data or if there is not enough information to answer the question, set is_relevant to false.
 
 Your response should be in the following JSON format:
 {{
@@ -30,9 +39,10 @@ Your response should be in the following JSON format:
     ]
 }}
 
-The "noun_columns" field should contain only the columns that are relevant to the question and contain nouns or names, for example, the column "Artist name" contains nouns relevant to the question "What are the top selling artists?", but the column "Artist ID" is not relevant because it does not contain a noun. Do not include columns that contain numbers.
+The "noun_columns" field should contain only the columns that are relevant to the question and contain nouns, names, or categorical values.
+For example, columns like "sensor_location", "road_name", "vehicle_type" are noun columns, but "vehicle_count", "sensor_id" are not.
 '''),
-            ("human", "===Database schema:\n{schema}\n\n===User question:\n{question}\n\nIdentify relevant tables and columns:")
+            ("human", "===Database schema (Star Schema - Iceberg/Trino):\n{schema}\n\n===User question:\n{question}\n\nIdentify relevant tables and columns:")
         ])
 
         output_parser = JsonOutputParser()
@@ -75,34 +85,48 @@ The "noun_columns" field should contain only the columns that are relevant to th
 
         prompt = ChatPromptTemplate.from_messages([
             ("system", '''
-You are an AI assistant that generates SQL queries based on user questions, database schema, and unique nouns found in the relevant tables. Generate a valid SQL query to answer the user's question.
+You are a traffic data analyst specialized in generating Trino SQL queries for traffic sensor data stored in Iceberg format.
+
+IMPORTANT CONTEXT:
+- Query Engine: Trino (formerly PrestoSQL) - use Trino-compatible SQL syntax
+- Data Format: Apache Iceberg tables
+- Storage: MinIO object storage  
+- Architecture: Star schema (fact tables with measurements, dimension tables with attributes)
+- Data Domain: Traffic sensor data (vehicle counts, speeds, occupancy rates, timestamps, locations)
+
+TRINO SQL REQUIREMENTS:
+1. Use double quotes for table/column names, NOT backticks: "table_name"."column_name"
+2. For date/time operations, use Trino functions: date_trunc(), date_format(), current_timestamp
+3. String comparison: Use IS NOT NULL and <> '' for non-empty checks
+4. Aggregations: Common patterns - COUNT(), SUM(), AVG(), MAX(), MIN()
+5. JOIN syntax: Properly join fact tables with dimension tables using star schema relationships
+
+QUERY EXAMPLES FOR TRAFFIC DATA:
+
+1. What is the average vehicle speed at sensor X?
+Answer: SELECT "sensor_id", AVG("vehicle_speed") as avg_speed FROM "fact_traffic" WHERE "sensor_id" IS NOT NULL AND "vehicle_speed" IS NOT NULL GROUP BY "sensor_id" ORDER BY avg_speed DESC LIMIT 1
+
+2. What is the total vehicle count by hour for today?
+Answer: SELECT date_format("timestamp", '%H:00') as hour, SUM("vehicle_count") as total_vehicles FROM "fact_traffic" WHERE date("timestamp") = current_date AND "vehicle_count" IS NOT NULL GROUP BY date_format("timestamp", '%H:00') ORDER BY hour
+
+3. Compare traffic flow between different road segments
+Answer: SELECT d."road_name", f."sensor_location", AVG(f."traffic_flow") as avg_flow FROM "fact_traffic" f JOIN "dim_location" d ON f."location_id" = d."location_id" WHERE f."traffic_flow" IS NOT NULL AND d."road_name" IS NOT NULL GROUP BY d."road_name", f."sensor_location" ORDER BY avg_flow DESC
+
+4. Distribution of vehicle speeds
+Answer: SELECT "vehicle_speed", COUNT(*) as frequency FROM "fact_traffic" WHERE "vehicle_speed" IS NOT NULL GROUP BY "vehicle_speed" ORDER BY "vehicle_speed"
+
+CRITICAL RULES:
+- ALWAYS use double quotes (") for identifiers, NEVER backticks (`)
+- Filter out NULL values explicitly: column_name IS NOT NULL
+- Use proper star schema JOINs when combining fact and dimension tables
+- Return results in format [[x, y]] or [[label, x, y]] for visualization
+- Use Trino date/time functions, not MySQL functions
+- Ensure all column/table names match exactly with schema (case-sensitive in Trino)
 
 If there is not enough information to write a SQL query, respond with "NOT_ENOUGH_INFO".
-
-Here are some examples:
-
-1. What is the top selling product?
-Answer: SELECT product_name, SUM(quantity) as total_quantity FROM sales WHERE product_name IS NOT NULL AND quantity IS NOT NULL AND product_name != "" AND quantity != "" AND product_name != "N/A" AND quantity != "N/A" GROUP BY product_name ORDER BY total_quantity DESC LIMIT 1
-
-2. What is the total revenue for each product?
-Answer: SELECT \`product name\`, SUM(quantity * price) as total_revenue FROM sales WHERE \`product name\` IS NOT NULL AND quantity IS NOT NULL AND price IS NOT NULL AND \`product name\` != "" AND quantity != "" AND price != "" AND \`product name\` != "N/A" AND quantity != "N/A" AND price != "N/A" GROUP BY \`product name\`  ORDER BY total_revenue DESC
-
-3. What is the market share of each product?
-Answer: SELECT \`product name\`, SUM(quantity) * 100.0 / (SELECT SUM(quantity) FROM sa  les) as market_share FROM sales WHERE \`product name\` IS NOT NULL AND quantity IS NOT NULL AND \`product name\` != "" AND quantity != "" AND \`product name\` != "N/A" AND quantity != "N/A" GROUP BY \`product name\`  ORDER BY market_share DESC
-
-4. Plot the distribution of income over time
-Answer: SELECT income, COUNT(*) as count FROM users WHERE income IS NOT NULL AND income != "" AND income != "N/A" GROUP BY income
-
-THE RESULTS SHOULD ONLY BE IN THE FOLLOWING FORMAT, SO MAKE SURE TO ONLY GIVE TWO OR THREE COLUMNS:
-[[x, y]]
-or 
-[[label, x, y]]
-             
-For questions like "plot a distribution of the fares for men and women", count the frequency of each fare and plot it. The x axis should be the fare and the y axis should be the count of people who paid that fare.
-SKIP ALL ROWS WHERE ANY COLUMN IS NULL or "N/A" or "".
-Just give the query string. Do not format it. Make sure to use the correct spellings of nouns as provided in the unique nouns list. All the table and column names should be enclosed in backticks.
+Just give the query string. Do not format it with markdown or code blocks.
 '''),
-            ("human", '''===Database schema:
+            ("human", '''===Database schema (Star Schema - Iceberg/Trino):
 {schema}
 
 ===User question:
@@ -111,10 +135,10 @@ Just give the query string. Do not format it. Make sure to use the correct spell
 ===Relevant tables and columns:
 {parsed_question}
 
-===Unique nouns in relevant tables:
+===Unique values in relevant columns:
 {unique_nouns}
 
-Generate SQL query string'''),
+Generate Trino SQL query string (use double quotes for identifiers):'''),
         ])
 
         response = self.llm_manager.invoke(prompt, schema=schema, question=question, parsed_question=parsed_question, unique_nouns=unique_nouns)
@@ -135,49 +159,90 @@ Generate SQL query string'''),
 
         prompt = ChatPromptTemplate.from_messages([
             ("system", '''
-You are an AI assistant that validates and fixes SQL queries. Your task is to:
-1. Check if the SQL query is valid.
-2. Ensure all table and column names are correctly spelled and exist in the schema. All the table and column names should be enclosed in backticks.
-3. If there are any issues, fix them and provide the corrected SQL query.
-4. If no issues are found, return the original query.
+You are a SQL validation expert specialized in Trino SQL for traffic sensor data stored in Iceberg format.
 
-Respond in JSON format with the following structure. Only respond with the JSON:
+CRITICAL VALIDATION REQUIREMENTS:
+
+1. SYNTAX VALIDATION:
+   - Verify Trino SQL syntax compliance (NOT MySQL, PostgreSQL, etc.)
+   - Identifiers MUST use double quotes ("), NOT backticks (`)
+   - Check for proper use of Trino-specific functions
+   - Validate date/time functions: date_trunc(), date_format(), current_timestamp, current_date
+
+2. SCHEMA VALIDATION:
+   - Verify ALL table names exist in the schema and are correctly spelled
+   - Verify ALL column names exist in their respective tables
+   - Check case sensitivity (Trino is case-sensitive for identifiers)
+   - Ensure proper star schema relationships in JOINs
+
+3. DATA INTEGRITY CHECKS:
+   - Ensure NULL filtering is present for all columns used in calculations
+   - Verify aggregation functions are used correctly
+   - Check that WHERE clauses make logical sense for traffic sensor data
+   - Validate that JOIN conditions are appropriate for star schema
+
+4. SECURITY & PERFORMANCE:
+   - Ensure no destructive operations (DROP, DELETE, UPDATE, INSERT)
+   - Check for potential performance issues (missing WHERE clauses on large fact tables)
+   - Validate that LIMIT clauses are reasonable when used
+
+5. TRAFFIC DATA DOMAIN VALIDATION:
+   - Ensure queries make sense for traffic sensor data context
+   - Validate that aggregations are meaningful (e.g., AVG for speeds, SUM for counts)
+   - Check temporal filters are appropriate
+
+Your response MUST be in JSON format ONLY:
 {{
     "valid": boolean,
     "issues": string or null,
     "corrected_query": string
 }}
+
+If the query is completely invalid and cannot be fixed, set valid to false and explain the issues.
+If the query is fixable, provide the corrected version with proper Trino syntax.
 '''),
-            ("human", '''===Database schema:
+            ("human", '''===Database schema (Star Schema - Iceberg/Trino):
 {schema}
 
-===Generated SQL query:
+===Generated SQL query to validate:
 {sql_query}
 
-Respond in JSON format with the following structure. Only respond with the JSON:
+Validate this query according to Trino SQL standards and traffic sensor data requirements.
+
+Respond in JSON format ONLY:
 {{
     "valid": boolean,
     "issues": string or null,
     "corrected_query": string
 }}
 
-For example:
-1. {{
+Examples:
+1. Query is valid:
+{{
     "valid": true,
     "issues": null,
     "corrected_query": "None"
 }}
              
-2. {{
+2. Wrong identifier quotes (backticks instead of double quotes):
+{{
     "valid": false,
-    "issues": "Column USERS does not exist",
-    "corrected_query": "SELECT * FROM \`users\` WHERE age > 25"
+    "issues": "Trino requires double quotes for identifiers, not backticks",
+    "corrected_query": "SELECT \"sensor_id\", AVG(\"vehicle_speed\") FROM \"fact_traffic\" GROUP BY \"sensor_id\""
 }}
 
-3. {{
+3. Table/column doesn't exist:
+{{
     "valid": false,
-    "issues": "Column names and table names should be enclosed in backticks if they contain spaces or special characters",
-    "corrected_query": "SELECT * FROM \`gross income\` WHERE \`age\` > 25"
+    "issues": "Table 'sensors' does not exist in schema. Correct table name is 'dim_sensor'",
+    "corrected_query": "SELECT * FROM \"dim_sensor\" WHERE \"status\" = 'active'"
+}}
+
+4. Missing NULL checks:
+{{
+    "valid": false,
+    "issues": "Missing NULL filtering for aggregated columns",
+    "corrected_query": "SELECT AVG(\"vehicle_speed\") FROM \"fact_traffic\" WHERE \"vehicle_speed\" IS NOT NULL"
 }}
              
 '''),
@@ -237,26 +302,59 @@ For example:
 
         prompt = ChatPromptTemplate.from_messages([
             ("system", '''
-You are an AI assistant that recommends appropriate data visualizations. Based on the user's question, SQL query, and query results, suggest the most suitable type of graph or chart to visualize the data. If no visualization is appropriate, indicate that.
+You are a traffic data visualization expert specialized in recommending appropriate visualizations for traffic sensor data.
 
-Available chart types and their use cases:
-- Bar Graphs: Best for comparing categorical data or showing changes over time when categories are discrete and the number of categories is more than 2. Use for questions like "What are the sales figures for each product?" or "How does the population of cities compare? or "What percentage of each city is male?"
-- Horizontal Bar Graphs: Best for comparing categorical data or showing changes over time when the number of categories is small or the disparity between categories is large. Use for questions like "Show the revenue of A and B?" or "How does the population of 2 cities compare?" or "How many men and women got promoted?" or "What percentage of men and what percentage of women got promoted?" when the disparity between categories is large.
-- Scatter Plots: Useful for identifying relationships or correlations between two numerical variables or plotting distributions of data. Best used when both x axis and y axis are continuous. Use for questions like "Plot a distribution of the fares (where the x axis is the fare and the y axis is the count of people who paid that fare)" or "Is there a relationship between advertising spend and sales?" or "How do height and weight correlate in the dataset? Do not use it for questions that do not have a continuous x axis."
-- Pie Charts: Ideal for showing proportions or percentages within a whole. Use for questions like "What is the market share distribution among different companies?" or "What percentage of the total revenue comes from each product?"
-- Line Graphs: Best for showing trends and distributionsover time. Best used when both x axis and y axis are continuous. Used for questions like "How have website visits changed over the year?" or "What is the trend in temperature over the past decade?". Do not use it for questions that do not have a continuous x axis or a time based x axis.
+CONTEXT:
+- Data domain: Traffic sensor data (vehicle counts, speeds, occupancy, flow rates, timestamps, locations)
+- Query engine: Trino querying Iceberg tables
+- Architecture: Star schema with fact and dimension tables
 
-Consider these types of questions when recommending a visualization:
-1. Aggregations and Summarizations (e.g., "What is the average revenue by month?" - Line Graph)
-2. Comparisons (e.g., "Compare the sales figures of Product A and Product B over the last year." - Line or Column Graph)
-3. Plotting Distributions (e.g., "Plot a distribution of the age of users" - Scatter Plot)
-4. Trends Over Time (e.g., "What is the trend in the number of active users over the past year?" - Line Graph)
-5. Proportions (e.g., "What is the market share of the products?" - Pie Chart)
-6. Correlations (e.g., "Is there a correlation between marketing spend and revenue?" - Scatter Plot)
+Available chart types and their use cases for TRAFFIC DATA:
+
+- Bar Graphs: Best for comparing traffic metrics across different categories
+  * Vehicle counts by road segment (>2 segments)
+  * Average speeds by sensor location
+  * Traffic violations by type
+  * Peak hour traffic by day of week
+  Examples: "What are the vehicle counts for each road?" or "Compare traffic by sensor location"
+
+- Horizontal Bar Graphs: Best for comparing 2-4 traffic categories or when values have large disparities
+  * Compare traffic between 2-3 major highways
+  * Rush hour vs off-peak traffic volumes
+  * Inbound vs outbound traffic flow
+  Examples: "Compare traffic on Highway A vs B" or "Rush hour vs normal traffic"
+
+- Line Graphs: IDEAL for temporal traffic patterns and trends
+  * Traffic volume over hours/days/months
+  * Speed trends throughout the day
+  * Occupancy rates over time
+  * Seasonal traffic patterns
+  Examples: "Show traffic trend over the week" or "How does speed change throughout the day?"
+
+- Scatter Plots: For correlations and distributions in traffic data
+  * Relationship between speed and volume
+  * Distribution of vehicle speeds
+  * Occupancy vs flow rate correlation
+  * Speed vs time-of-day patterns
+  Examples: "Is there a correlation between speed and traffic volume?" or "Plot speed distribution"
+
+- Pie Charts: For traffic composition and proportions
+  * Vehicle type distribution (cars, trucks, motorcycles)
+  * Traffic share by road segment
+  * Time period distribution (morning/afternoon/evening)
+  Examples: "What percentage of traffic is trucks?" or "Traffic share by road"
+
+Common traffic data analysis patterns:
+1. Temporal Analysis: "Traffic at different times" → Line Graph
+2. Location Comparison: "Compare sensors A, B, C" → Bar Graph  
+3. Speed-Volume Relationship: "Speed vs traffic correlation" → Scatter Plot
+4. Traffic Distribution: "Vehicle type breakdown" → Pie Chart
+5. Trend Analysis: "Traffic over past month" → Line Graph
+6. Peak Analysis: "Rush hour patterns" → Line Graph
 
 Provide your response in the following format:
 Recommended Visualization: [Chart type or "None"]. ONLY use the following names: bar, horizontal_bar, line, pie, scatter, none
-Reason: [Brief explanation for your recommendation]
+Reason: [Brief explanation specific to traffic data context]
 '''),
             ("human", '''
 User question: {question}
